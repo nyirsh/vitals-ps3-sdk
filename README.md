@@ -2,7 +2,9 @@
 
 The build environment for [vitals-ps3](../vitals-ps3) as a Docker image: RPCS3's PS3DK (GCC for the
 PPU and SPU, PSL1GHT, prx-gen for PRX and SPRX modules) built from source at a pinned commit, with
-vitals' patch to prx-gen. PS3DK only ships prebuilt for Windows, and building it takes hours, so
+vitals' patch to prx-gen. It also has a stock big-endian ppc64 C compiler,
+`powerpc64-linux-gnu-gcc`, for code that runs inside lv2 (kernel plugins, payloads): lv2 uses
+64-bit function descriptors, and PS3DK's `ppu-gcc` emits userland's 32-bit ones. PS3DK only ships prebuilt for Windows, and building it takes hours, so
 this project builds it once and publishes the image.
 
 The image is about 1.5 GB, for `linux/amd64` and `linux/arm64`.
@@ -50,13 +52,16 @@ registries) can remove the old ones.
 
 ## What's here
 
-- `Dockerfile`: two stages. The first builds PS3DK and applies the patches, about 25 GB with GCC's
-  build trees and sources; the second is a fresh Ubuntu 24.04 with the installed SDK, its host
-  programs stripped, and only the packages running them needs.
+- `Dockerfile`: three stages. The first builds PS3DK and applies the patches, about 25 GB with GCC's
+  build trees and sources; the second builds the ppc64 compiler (GCC 14.2 and binutils 2.43.1,
+  C only, no libc, checksums pinned), as Ubuntu packages one only for x86-64; the third is a fresh
+  Ubuntu 24.04 with the installed SDK and compiler, host programs stripped, and only the packages
+  running them needs.
 - `patches/prx-gen-split-segments.patch`: vitals' change to prx-gen (the Dockerfile says what it
   does).
 - `.github/workflows/publish.yml`: GitHub Actions, publishing to `ghcr.io/<owner>/vitals-ps3-sdk`.
-- `.gitlab-ci.yml`: GitLab CI, publishing to the project's container registry.
+- `.gitlab-ci.yml`: GitLab CI, publishing to the project's container registry, on a self-hosted
+  runner ([docs/self-hosted-runner.md](docs/self-hosted-runner.md) sets one up).
 
 Either CI also copies the image to Docker Hub when it has Docker Hub credentials (see below).
 
@@ -69,8 +74,11 @@ On a push to the default branch that changes the Dockerfile, the patches or the 
 `v*` tag; and by hand (GitHub: Actions > Publish image > Run workflow; GitLab: Build > Pipelines >
 Run pipeline).
 
-Both build each architecture natively, on its own runner, then join the two under one tag:
-building GCC under emulation would take far longer than any runner allows.
+GitHub's builds each architecture natively, on its own hosted runner, then joins the two under one
+tag: building GCC under emulation would take far longer than a hosted runner allows. GitLab's runs
+on a self-hosted runner with the host's Docker, whose build cache survives between runs: one host
+builds both architectures, its own natively and the other under QEMU (about a day from an empty
+cache, but a rebuild that doesn't touch the toolchain hits the cache).
 
 ## Building it locally
 

@@ -1,6 +1,6 @@
-# Builds the image for amd64 and arm64, each on GitLab's hosted runner of that kind (no emulation:
-# GCC under QEMU would take a day), then publishes both under one multi-arch tag on the project's
-# container registry:
+# Builds the image for amd64 and arm64 on a self-hosted runner, with the host's Docker (its build
+# cache survives between runs, so a rebuild only redoes what changed), then publishes both under one
+# multi-arch tag on the project's container registry:
 #   $CI_REGISTRY_IMAGE:latest          the default branch's newest build
 #   $CI_REGISTRY_IMAGE:ps3dk-<commit>  the newest build of that PS3DK commit
 #   $CI_REGISTRY_IMAGE:sha-<commit>    this repository's commit
@@ -8,10 +8,12 @@
 # plus one tag per architecture and commit (sha-<commit>-amd64, -arm64), which the multi-arch tags
 # are made from; and the same multi-arch tags on Docker Hub (<user>/vitals-ps3-sdk) when the Docker
 # Hub variables are set
+#
+# The runner (docs/self-hosted-runner.md): a Docker executor with the host's /var/run/docker.sock
+# mounted, tagged vitals-sdk-amd64 and vitals-sdk-arm64, protected (protected branches and tags
+# only, as its jobs control the host's Docker). One host can carry both tags: the architecture that
+# isn't its own is then built under QEMU (binfmt), far slower, which a cache hit mostly avoids
 stages: [build, publish]
-
-variables:
-  DOCKER_TLS_CERTDIR: "/certs"
 
 workflow:
   rules:
@@ -25,33 +27,36 @@ workflow:
 default:
   interruptible: true
 
+# The host's Docker, through the socket the runner mounts (no Docker-in-Docker service)
 .docker:
   image: docker:28
-  services: ["docker:28-dind"]
+  tags: [vitals-sdk-amd64]
   before_script:
     - echo "$CI_REGISTRY_PASSWORD" | docker login -u "$CI_REGISTRY_USER" --password-stdin "$CI_REGISTRY"
 
 .build:
   extends: .docker
   stage: build
-  # Building GCC twice (PPU and SPU) and the SDK takes a few hours; GitLab.com's hosted runners
-  # allow at most 3 hours, and the project's own timeout (Settings > CI/CD > General pipelines)
-  # must allow it too
-  timeout: 3h
+  # Building GCC twice (PPU and SPU) and the SDK takes a few hours natively, about a day under QEMU
+  # from an empty cache; the project's own timeout (Settings > CI/CD > General pipelines) must
+  # allow it too
+  timeout: 30h
   script:
-    - df -h /
+    - docker system df
     - docker build --platform "linux/$ARCH" --provenance=false -t "$CI_REGISTRY_IMAGE:sha-$CI_COMMIT_SHORT_SHA-$ARCH" .
     - docker push "$CI_REGISTRY_IMAGE:sha-$CI_COMMIT_SHORT_SHA-$ARCH"
+    # The registry has it now; the build cache keeps its layers for the next build
+    - docker image rm "$CI_REGISTRY_IMAGE:sha-$CI_COMMIT_SHORT_SHA-$ARCH"
 
 build-amd64:
   extends: .build
-  tags: [saas-linux-medium-amd64]
+  tags: [vitals-sdk-amd64]
   variables:
     ARCH: amd64
 
 build-arm64:
   extends: .build
-  tags: [saas-linux-medium-arm64]
+  tags: [vitals-sdk-arm64]
   variables:
     ARCH: arm64
 
