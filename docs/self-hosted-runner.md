@@ -2,7 +2,7 @@
 
 GitLab's CI (`.gitlab-ci.yml`) builds the image on your own Debian server rather than on GitLab's
 hosted runners: no compute minutes, no 3-hour limit, and the server's Docker keeps the build cache
-between runs, so a rebuild only redoes what changed. GitHub's workflow is unaffected.
+between runs, so a rebuild only redoes what changed. It's the project's only CI: GitHub mirrors it.
 
 One server builds both architectures: its own natively, the other under QEMU, which is much slower
 (about a day for GCC from an empty cache; a rebuild that doesn't touch the toolchain hits the cache
@@ -86,6 +86,9 @@ Then, in `/etc/gitlab-runner/config.toml`:
   emulated build doesn't hold the other up. It's the total for every runner in the file: with
   runners for other projects, set it to what they need plus 2, and add `limit = 2` in this runner's
   own `[[runners]]` section.
+- `output_limit = 65536` in this runner's own `[[runners]]` section: a GCC build logs far more
+  than the default 4 MB, after which GitLab stops collecting the log ("Job's log exceeded limit"),
+  and a failure's error would be in the part that's lost. The value is in kilobytes.
 - Optionally, give this runner's `name` something that tells it apart, e.g. `seed-vitals-sdk`.
 
 ```bash
@@ -118,6 +121,78 @@ docker buildx imagetools inspect registry.gitlab.com/nyirsh/vitals-ps3-sdk:lates
 ```
 
 lists both architectures.
+
+## Docker Hub, and GitHub as a mirror
+
+GitLab is the project's home. The GitHub repository only mirrors it, with no CI of its own, and
+GitLab's `publish` job copies each image to Docker Hub and GitHub's registry (`ghcr.io`).
+
+1. **The mirror:** in GitLab, **Settings > Repository > Mirroring repositories > Add new**: URL
+   `https://github.com/nyirsh/vitals-ps3-sdk.git`, direction **Push**, username and password your
+   GitHub username and a fine-grained token for that repository with **Contents: Read and write**;
+   **Keep divergent refs** off. Then **Update now**.
+2. **Docker Hub:** in GitLab, **Settings > CI/CD > Variables**: `DOCKERHUB_USERNAME` (Visible) and
+   `DOCKERHUB_TOKEN` (a Docker Hub access token with Read & Write; Masked and hidden), both
+   **Protected**. Delete the same two secrets from the GitHub repository (**Settings > Secrets and
+   variables > Actions**), which nothing reads any more.
+3. **GitHub's registry:** GitHub's registry takes only classic tokens: **github.com > Settings >
+   Developer settings > Personal access tokens > Tokens (classic)**, with the `write:packages`
+   scope only. In GitLab: `GHCR_USERNAME` (your GitHub username, Visible) and `GHCR_TOKEN` (the
+   token, Masked and hidden), both **Protected**.
+4. **Your clone:** push to GitLab only, and let the mirror bring it to GitHub:
+
+   ```bash
+   git remote set-url origin git@gitlab.com:nyirsh/vitals-ps3-sdk.git
+   ```
+
+   ```bash
+   git remote set-url --delete --push origin git@github.com:nyirsh/vitals-ps3-sdk.git
+   ```
+
+Without a registry's variables, `publish` skips it. A commit that only changes the CI file or the
+docs needs no new image: `[skip ci]` in its message keeps it from starting a build.
+
+## arm64 on an Apple silicon Mac
+
+Under QEMU, arm64 takes about a day whenever the toolchain stages change. A Mac with Apple silicon
+builds it natively, in a few hours from an empty cache and minutes from a warm one. The Mac then
+carries the `vitals-sdk-arm64` tag instead of the server: while it's off or asleep, `build-arm64`
+(and `publish`, which needs it) waits for it, and GitLab may fail it as stuck after some hours.
+Retry it from the pipeline once the Mac is back (**Build > Pipelines**, the job's **Retry**).
+
+1. **Docker Desktop** (Settings > Resources): give it most CPUs, at least 8 GB of memory, and a
+   virtual disk limit of at least 100 GB. The builder stage needs about 25 GB, and the Mac's own
+   disk needs that much free too. `docker system df` shows what Docker holds;
+   `docker image prune -a` and `docker volume prune` free what nothing uses.
+2. **GitLab Runner:** `brew install gitlab-runner`.
+3. **GitLab:** in the project's **Settings > CI/CD > Runners**, create a new project runner as in
+   step 4, but tagged `vitals-sdk-arm64` only, and copy its token. Then edit the server's runner
+   (its pencil icon) and take `vitals-sdk-arm64` out of its tags, so it only builds amd64.
+4. **Register it**, as yourself (no `sudo`: Homebrew's runner runs as your user). Docker Desktop's
+   socket is in your home folder; inside its VM, job containers still get `/var/run/docker.sock`:
+
+   ```bash
+   gitlab-runner register --non-interactive --url https://gitlab.com --token glrt-REPLACE-ME --executor docker --docker-image docker:28 --docker-host "unix://$HOME/.docker/run/docker.sock" --docker-volumes /var/run/docker.sock:/var/run/docker.sock
+   ```
+
+   In `~/.gitlab-runner/config.toml`, set `concurrent = 1` (one build at a time is all the Mac
+   needs), `output_limit = 65536` in its `[[runners]]` section (as on the server, step 5), and
+   optionally `name = "mac-vitals-sdk-arm64"`. Registered interactively instead
+   (`gitlab-runner register` asking each question; executor `docker`, image `docker:28`), the
+   runner's `[runners.docker]` section needs the two Docker lines added by hand, or every job fails
+   with "failed to connect to the docker API at unix:///var/run/docker.sock":
+
+   ```toml
+   host = "unix:///Users/<you>/.docker/run/docker.sock"
+   volumes = ["/var/run/docker.sock:/var/run/docker.sock", "/cache"]
+   ```
+5. **Start it:** `brew services start gitlab-runner` (installed from GitLab's own binary instead:
+   `gitlab-runner install` then `gitlab-runner start`; `gitlab-runner restart` after a config
+   change). It starts again at each login, and shows online in **Settings > CI/CD > Runners**
+   while the Mac is on and Docker Desktop is running.
+6. **Sleep:** a Mac that sleeps mid-build fails the job. While a build runs, keep it awake: plugged
+   in, with **System Settings > Battery > Options > Prevent automatic sleeping when the display is
+   off** on, or `caffeinate -i` in a Terminal until it's done.
 
 ## Keeping it running
 

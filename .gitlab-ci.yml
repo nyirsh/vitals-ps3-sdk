@@ -6,13 +6,18 @@
 #   $CI_REGISTRY_IMAGE:sha-<commit>    this repository's commit
 #   $CI_REGISTRY_IMAGE:<tag>           a git tag (v1, v2...)
 # plus one tag per architecture and commit (sha-<commit>-amd64, -arm64), which the multi-arch tags
-# are made from; and the same multi-arch tags on Docker Hub (<user>/vitals-ps3-sdk) when the Docker
-# Hub variables are set
+# are made from. The same multi-arch tags are copied (not built again) to Docker Hub
+# (<user>/vitals-ps3-sdk) and GitHub's registry (ghcr.io/<user>/vitals-ps3-sdk) when the project
+# has their variables. GitLab is this project's home: the GitHub repository only mirrors it
+# (GitLab's push mirror), and its registry only gets these copies
 #
-# The runner (docs/self-hosted-runner.md): a Docker executor with the host's /var/run/docker.sock
-# mounted, tagged vitals-sdk-amd64 and vitals-sdk-arm64, protected (protected branches and tags
-# only, as its jobs control the host's Docker). One host can carry both tags: the architecture that
-# isn't its own is then built under QEMU (binfmt), far slower, which a cache hit mostly avoids
+# The runners (docs/self-hosted-runner.md): Docker executors with the host's /var/run/docker.sock
+# mounted, protected (protected branches and tags only, as their jobs control the host's Docker),
+# one tagged vitals-sdk-amd64 and one vitals-sdk-arm64. An Apple silicon Mac can carry the arm64
+# tag and build natively; while it's off, build-arm64 (and publish after it) waits for it, and may
+# fail as stuck after some hours, to be retried once it's back. One host can carry both tags
+# instead: the architecture that isn't its own is then built under QEMU (binfmt), far slower,
+# which a cache hit mostly avoids
 stages: [build, publish]
 
 workflow:
@@ -75,8 +80,7 @@ publish:
         "$CI_REGISTRY_IMAGE:sha-$CI_COMMIT_SHORT_SHA-arm64"
     - docker buildx imagetools inspect "$CI_REGISTRY_IMAGE:sha-$CI_COMMIT_SHORT_SHA"
     # Docker Hub too, when the project has the DOCKERHUB_USERNAME and DOCKERHUB_TOKEN variables: the
-    # same image, copied from GitLab's registry rather than built again. Give the credentials to
-    # GitLab or GitHub, not both, or each would overwrite the other's tags
+    # same image, copied from GitLab's registry rather than built again
     - |
       if [ -n "$DOCKERHUB_USERNAME" ]; then
         hub="docker.io/$(echo "$DOCKERHUB_USERNAME" | tr A-Z a-z)/vitals-ps3-sdk"
@@ -84,4 +88,14 @@ publish:
         tags=""; for name in $names; do tags="$tags -t $hub:$name"; done
         docker buildx imagetools create $tags "$CI_REGISTRY_IMAGE:sha-$CI_COMMIT_SHORT_SHA"
         docker buildx imagetools inspect "$hub:sha-$CI_COMMIT_SHORT_SHA"
+      fi
+    # GitHub's registry too, when the project has the GHCR_USERNAME and GHCR_TOKEN variables (a
+    # classic token with write:packages): the same copy, for the GitHub mirror's users
+    - |
+      if [ -n "$GHCR_USERNAME" ]; then
+        ghcr="ghcr.io/$(echo "$GHCR_USERNAME" | tr A-Z a-z)/vitals-ps3-sdk"
+        echo "$GHCR_TOKEN" | docker login -u "$GHCR_USERNAME" --password-stdin ghcr.io
+        tags=""; for name in $names; do tags="$tags -t $ghcr:$name"; done
+        docker buildx imagetools create $tags "$CI_REGISTRY_IMAGE:sha-$CI_COMMIT_SHORT_SHA"
+        docker buildx imagetools inspect "$ghcr:sha-$CI_COMMIT_SHORT_SHA"
       fi

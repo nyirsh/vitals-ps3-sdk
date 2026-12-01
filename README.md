@@ -59,11 +59,13 @@ registries) can remove the old ones.
   running them needs.
 - `patches/prx-gen-split-segments.patch`: vitals' change to prx-gen (the Dockerfile says what it
   does).
-- `.github/workflows/publish.yml`: GitHub Actions, publishing to `ghcr.io/<owner>/vitals-ps3-sdk`.
-- `.gitlab-ci.yml`: GitLab CI, publishing to the project's container registry, on a self-hosted
-  runner ([docs/self-hosted-runner.md](docs/self-hosted-runner.md) sets one up).
+- `.gitlab-ci.yml`: GitLab CI, on self-hosted runners
+  ([docs/self-hosted-runner.md](docs/self-hosted-runner.md) sets them up). It publishes to the
+  project's container registry, and copies each image to Docker Hub and GitHub's registry
+  (`ghcr.io`) when the project has their credentials.
 
-Either CI also copies the image to Docker Hub when it has Docker Hub credentials (see below).
+GitLab is the project's home. The GitHub repository is a mirror of it (GitLab's push mirror), with
+no CI of its own: its registry gets the same images, copied by GitLab's CI.
 
 These are a copy of vitals-ps3's `tools/docker`, which vitals-ps3's `make image` still builds from.
 A change to one should be made to the other until vitals-ps3 uses the published image.
@@ -71,14 +73,12 @@ A change to one should be made to the other until vitals-ps3 uses the published 
 ## When the CI runs
 
 On a push to the default branch that changes the Dockerfile, the patches or the CI file; on a
-`v*` tag; and by hand (GitHub: Actions > Publish image > Run workflow; GitLab: Build > Pipelines >
-Run pipeline).
+`v*` tag; and by hand (Build > Pipelines > Run pipeline).
 
-GitHub's builds each architecture natively, on its own hosted runner, then joins the two under one
-tag: building GCC under emulation would take far longer than a hosted runner allows. GitLab's runs
-on a self-hosted runner with the host's Docker, whose build cache survives between runs: one host
-builds both architectures, its own natively and the other under QEMU (about a day from an empty
-cache, but a rebuild that doesn't touch the toolchain hits the cache).
+Each architecture builds on its own self-hosted runner, with that host's Docker, whose build cache
+survives between runs: amd64 on a server, arm64 natively on an Apple silicon Mac. A host can also
+build the architecture that isn't its own, under QEMU (about a day from an empty cache; a rebuild
+that doesn't touch the toolchain hits the cache). The publish job then joins both under one tag.
 
 ## Building it locally
 
